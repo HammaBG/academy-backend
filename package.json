@@ -11,6 +11,16 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
+  "engines": {
+    "pnpm": "9.6.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "bcrypt",
+      "esbuild",
+      "msgpackr-extract"
+    ]
+  },
   "dependencies": {
     "@mux/mux-node": "^15.3.0",
     "@supabase/supabase-js": "^2.101.1",
