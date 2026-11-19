@@ -30,6 +30,16 @@ export const slugifyCourseName = (name: string): string => {
     .replace(/-+$/, "");
 };
 
+// Thumbnails arrive either as a base64 string or as { public_id, url: "data:..." }.
+// Returns the base64 data URI if one needs uploading, otherwise null.
+const getBase64Thumbnail = (thumbnail: any): string | null => {
+  if (typeof thumbnail === "string" && thumbnail.startsWith("data:")) return thumbnail;
+  if (thumbnail && typeof thumbnail === "object" && typeof thumbnail.url === "string" && thumbnail.url.startsWith("data:")) {
+    return thumbnail.url;
+  }
+  return null;
+};
+
 // Helper to fetch instructor data from users table OR Supabase Auth metadata
 const fetchInstructorData = async (userId: string) => {
   try {
@@ -97,11 +107,11 @@ export const uploadCourse = CatchAsyncError(
         return next(new ErrorHandler(JSON.stringify(parsed.error.format()), 400));
       }
 
-      const thumbnail = data.thumbnail;
+      const base64Thumbnail = getBase64Thumbnail(data.thumbnail);
 
-      // Handle thumbnail upload if it's a base64 string
-      if (thumbnail && typeof thumbnail === 'string' && thumbnail.startsWith('data:')) {
-        const myCloud = await cloudinary.uploader.upload(thumbnail, {
+      // Upload base64 thumbnails to Cloudinary so only the link is stored in MongoDB
+      if (base64Thumbnail) {
+        const myCloud = await cloudinary.uploader.upload(base64Thumbnail, {
           folder: "courses",
         });
         data.thumbnail = {
@@ -161,14 +171,14 @@ export const editCourse = CatchAsyncError(
       const previousUrl = course.url;
       const wasNotReady = !course.ready;
 
-      const thumbnail = data.thumbnail;
+      const base64Thumbnail = getBase64Thumbnail(data.thumbnail);
 
-      if (thumbnail && typeof thumbnail === 'string' && thumbnail.startsWith('data:')) {
+      if (base64Thumbnail) {
         if (course.thumbnail?.public_id) {
           await cloudinary.uploader.destroy(course.thumbnail.public_id);
         }
 
-        const myCloud = await cloudinary.uploader.upload(thumbnail, {
+        const myCloud = await cloudinary.uploader.upload(base64Thumbnail, {
           folder: "courses",
         });
 
