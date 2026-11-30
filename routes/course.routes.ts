@@ -17,6 +17,7 @@ import {
   getSingleCourse,
   uploadCourse,
   assignCourseToUser,
+  enrollFreeCourse,
   toggleVideoProgress,
   videoHeartbeat,
   reorderCourses
@@ -114,5 +115,6 @@ courseRouter.get(
   requireAuth,
   getEnrolledCourses
 );
+courseRouter.post("/:id/enroll-free", requireAuth, enrollFreeCourse);
 
 export default courseRouter;

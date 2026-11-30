@@ -1170,3 +1170,56 @@ export const videoHeartbeat = CatchAsyncError(
     }
   }
 );
+
+// Enroll the authenticated user in a free course (base price 0). Safe to call again.
+export const enrollFreeCourse = CatchAsyncError(
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const userId = (req as any).user?.id;
+      if (!userId) {
+        return next(new ErrorHandler("Unauthorized", 401));
+      }
+
+      let course: any = null;
+      try {
+        course = await Course.findById(req.params.id);
+      } catch {
+        course = null; // malformed id
+      }
+      if (!course || !course.status) {
+        return next(new ErrorHandler("Course not found", 404));
+      }
+      if (Number(course.price) !== 0) {
+        return next(new ErrorHandler("This course is not free", 400));
+      }
+
+      const canonicalId = course._id.toString();
+      const dbUser = await UserModel.findById(userId);
+      if (!dbUser) {
+        return next(new ErrorHandler("User not found", 404));
+      }
+
+      if (dbUser.courses.includes(canonicalId)) {
+        return res.status(200).json({
+          success: true,
+          alreadyEnrolled: true,
+          message: "Already enrolled in this course",
+        });
+      }
+
+      await UserModel.findByIdAndUpdate(userId, {
+        $addToSet: { courses: canonicalId },
+      });
+      await Course.findByIdAndUpdate(canonicalId, { $inc: { purchased: 1 } });
+      await redis.del("courses:public:all");
+
+      res.status(200).json({
+        success: true,
+        alreadyEnrolled: false,
+        message: "Enrolled in free course",
+      });
+    } catch (error: any) {
+      return next(new ErrorHandler(error.message, 500));
+    }
+  }
+);
