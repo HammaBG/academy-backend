@@ -2,6 +2,12 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { User as UserModel } from '../models/user.model';
 
+// Fail at startup instead of signing or verifying tokens with a guessable default.
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  throw new Error('JWT_SECRET is not set. Add it to the environment before starting the server.');
+}
+
 export interface AuthenticatedRequest extends Request {
   user?: any;
 }
@@ -19,7 +25,6 @@ export const requireAuth = async (
     }
 
     const token = authHeader.split(' ')[1];
-    const JWT_SECRET = process.env.JWT_SECRET || "d3d8c11e7401d4b6cbdeca781938fae6eb5b01859bf5db0e97d4c2b9a71bcf23";
 
     let decoded: any;
     try {
@@ -102,7 +107,6 @@ export const optionalAuth = async (
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.split(' ')[1];
-      const JWT_SECRET = process.env.JWT_SECRET || "d3d8c11e7401d4b6cbdeca781938fae6eb5b01859bf5db0e97d4c2b9a71bcf23";
       try {
         const decoded: any = jwt.verify(token, JWT_SECRET);
         if (decoded && decoded.id) {

@@ -94,7 +94,7 @@ courseRouter.get(
 
 courseRouter.get("/mux/playback/:id", getMuxPlaybackInfo);
 
-courseRouter.post("/getVdoCipherOTP", generateVideoUrl);
+courseRouter.post("/getVdoCipherOTP", requireAuth, generateVideoUrl);
 
 courseRouter.delete(
   "/delete-course/:id",

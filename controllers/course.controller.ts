@@ -757,14 +757,42 @@ export const generateVideoUrl = CatchAsyncError(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { videoId } = req.body;
-      const secret = process.env.VDOCIPHER_API_SECRET;
+      const user = (req as any).user;
 
+      if (!videoId || typeof videoId !== "string" || !/^[A-Za-z0-9]{8,64}$/.test(videoId)) {
+        return next(new ErrorHandler("A valid videoId is required", 400));
+      }
+
+      const secret = process.env.VDOCIPHER_API_SECRET;
       if (!secret) {
         return next(new ErrorHandler("VdoCipher API secret not configured", 500));
       }
 
+      // Only issue a playback OTP for a video that belongs to a course the user can access.
+      const course: any = await Course.findOne({
+        $or: [{ "course_data.video_url": videoId }, { demo_url: videoId }],
+      })
+        .select("_id creator demo_url")
+        .lean();
+
+      if (!course) {
+        return next(new ErrorHandler("Video not found", 404));
+      }
+
+      const isDemo = course.demo_url === videoId;
+      const isAdmin = user?.role === "admin";
+      const isOwner = String(course.creator) === String(user?.id);
+
+      if (!isDemo && !isAdmin && !isOwner) {
+        const dbUser: any = await UserModel.findById(user?.id).select("courses").lean();
+        const enrolled = (dbUser?.courses || []).some((cid: any) => String(cid) === String(course._id));
+        if (!enrolled) {
+          return next(new ErrorHandler("You are not enrolled in this course", 403));
+        }
+      }
+
       const response = await axios.post(
-        `https://dev.vdocipher.com/api/videos/${videoId}/otp`,
+        `https://dev.vdocipher.com/api/videos/${encodeURIComponent(videoId)}/otp`,
         { ttl: 300 },
         {
           headers: {
@@ -780,7 +808,6 @@ export const generateVideoUrl = CatchAsyncError(
     }
   }
 );
-
 // Assign course to user manually --- only for admin
 export const assignCourseToUser = CatchAsyncError(
   async (req: Request, res: Response, next: NextFunction) => {
