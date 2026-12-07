@@ -3,21 +3,13 @@ import {
   createFormSchema,
   updateFormSchema,
   IForm,
-  INote,
-  Form as FormModel
+  Form as FormModel,
+  CONTACT_STATUSES,
+  DELIVERY_STATUSES,
+  CONTACT_REASONS_BY_STATUS,
+  DELIVERY_FAILURE_REASONS,
 } from "../models/form.model";
 import { AuthenticatedRequest } from "../middlewares/auth.middleware";
-
-const VALID_STATUSES = [
-  'pending',
-  'contacted',
-  'completed',
-  'not-interested',
-  'not-available',
-  'callback',
-  'delivered',
-  'not-delivered',
-] as const;
 
 // Helper: map MongoDB document to frontend structure
 const toCamelCase = (data: any): IForm => {
@@ -31,11 +23,50 @@ const toCamelCase = (data: any): IForm => {
     courseName: doc.courseName,
     coursePrice: Number(doc.coursePrice),
     courseId: doc.courseId,
-    status: doc.status,
+    contactStatus: doc.contactStatus,
+    contactReason: doc.contactReason ?? null,
+    deliveryStatus: doc.deliveryStatus,
+    deliveryFailureReason: doc.deliveryFailureReason ?? null,
     notes: doc.notes || [],
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };
+};
+
+// Maps status values to the keys used in stats responses.
+const CONTACT_STAT_KEYS: Record<string, string> = {
+  pending: 'pending',
+  contacted: 'contacted',
+  confirmed: 'confirmed',
+  callback: 'callback',
+  'not-available': 'notAvailable',
+  'not-interested': 'notInterested',
+};
+
+const DELIVERY_STAT_KEYS: Record<string, string> = {
+  'not-started': 'notStarted',
+  preparing: 'preparing',
+  shipped: 'shipped',
+  delivered: 'delivered',
+  'delivery-failed': 'deliveryFailed',
+  returned: 'returned',
+  cancelled: 'cancelled',
+};
+
+const emptyBreakdown = () => ({
+  contact: Object.fromEntries(Object.values(CONTACT_STAT_KEYS).map((k) => [k, 0])) as Record<string, number>,
+  delivery: Object.fromEntries(Object.values(DELIVERY_STAT_KEYS).map((k) => [k, 0])) as Record<string, number>,
+});
+
+const countForms = (forms: any[]) => {
+  const breakdown = emptyBreakdown();
+  for (const form of forms) {
+    const contactKey = CONTACT_STAT_KEYS[form.contactStatus];
+    if (contactKey) breakdown.contact[contactKey]++;
+    const deliveryKey = DELIVERY_STAT_KEYS[form.deliveryStatus];
+    if (deliveryKey) breakdown.delivery[deliveryKey]++;
+  }
+  return breakdown;
 };
 
 /**
@@ -64,14 +95,18 @@ export const createForm = async (req: Request, res: Response): Promise<void> => 
 
 /**
  * Get all form submissions
+ * Optional query: contactStatus, deliveryStatus, courseId
  */
 export const getAllForms = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { status, courseId } = req.query;
+    const { contactStatus, deliveryStatus, courseId } = req.query;
 
     const filter: any = {};
-    if (status && VALID_STATUSES.includes(status as any)) {
-      filter.status = status;
+    if (contactStatus && CONTACT_STATUSES.includes(contactStatus as any)) {
+      filter.contactStatus = contactStatus;
+    }
+    if (deliveryStatus && DELIVERY_STATUSES.includes(deliveryStatus as any)) {
+      filter.deliveryStatus = deliveryStatus;
     }
     if (courseId) {
       filter.courseId = courseId;
@@ -136,16 +171,50 @@ export const updateForm = async (req: AuthenticatedRequest, res: Response): Prom
       return;
     }
 
-    const updateBody = parsed.data;
+    const body = parsed.data;
 
-    if (updateBody.status !== undefined) form.status = updateBody.status;
-    if (updateBody.fullName !== undefined) form.fullName = updateBody.fullName;
-    if (updateBody.address !== undefined) form.address = updateBody.address;
-    if (updateBody.phoneNumber !== undefined) form.phoneNumber = updateBody.phoneNumber;
-    if (updateBody.email !== undefined) form.email = updateBody.email;
-    if (updateBody.courseName !== undefined) form.courseName = updateBody.courseName;
-    if (updateBody.coursePrice !== undefined) form.coursePrice = updateBody.coursePrice;
-    if (updateBody.courseId !== undefined) form.courseId = updateBody.courseId;
+    // Contact status and reason. A reason must fit the final contact status.
+    const contactStatus = body.contactStatus ?? form.contactStatus;
+    let contactReason: string | null = body.contactReason !== undefined ? body.contactReason : form.contactReason ?? null;
+    const allowedContactReasons: readonly string[] = CONTACT_REASONS_BY_STATUS[contactStatus] ?? [];
+    if (contactReason && !allowedContactReasons.includes(contactReason)) {
+      if (body.contactReason) {
+        res.status(400).json({ success: false, error: `Reason "${contactReason}" does not apply to status "${contactStatus}"` });
+        return;
+      }
+      // Status changed and the old reason no longer applies.
+      contactReason = null;
+    }
+
+    // Delivery status and failure reason. A failure reason only applies to delivery-failed.
+    const deliveryStatus = body.deliveryStatus ?? form.deliveryStatus;
+    let deliveryFailureReason: string | null = body.deliveryFailureReason !== undefined
+      ? body.deliveryFailureReason
+      : form.deliveryFailureReason ?? null;
+    if (deliveryFailureReason && deliveryStatus !== 'delivery-failed') {
+      if (body.deliveryFailureReason) {
+        res.status(400).json({ success: false, error: `Failure reason only applies to "delivery-failed"` });
+        return;
+      }
+      deliveryFailureReason = null;
+    }
+    if (deliveryFailureReason && !(DELIVERY_FAILURE_REASONS as readonly string[]).includes(deliveryFailureReason)) {
+      res.status(400).json({ success: false, error: 'Invalid delivery failure reason' });
+      return;
+    }
+
+    form.contactStatus = contactStatus;
+    form.contactReason = contactReason as any;
+    form.deliveryStatus = deliveryStatus;
+    form.deliveryFailureReason = deliveryFailureReason as any;
+
+    if (body.fullName !== undefined) form.fullName = body.fullName;
+    if (body.address !== undefined) form.address = body.address;
+    if (body.phoneNumber !== undefined) form.phoneNumber = body.phoneNumber;
+    if (body.email !== undefined) form.email = body.email;
+    if (body.courseName !== undefined) form.courseName = body.courseName;
+    if (body.coursePrice !== undefined) form.coursePrice = body.coursePrice;
+    if (body.courseId !== undefined) form.courseId = body.courseId;
 
     await form.save();
 
@@ -195,85 +264,43 @@ export const getFormStats = async (req: Request, res: Response): Promise<void> =
     const forms = await FormModel.find();
     const total = forms.length;
 
-    const statusCounts: Record<string, number> = {
-      pending: 0,
-      contacted: 0,
-      completed: 0,
-      'not-interested': 0,
-      'not-available': 0,
-      callback: 0,
-      delivered: 0,
-      'not-delivered': 0,
-    };
-
     let lastWeek = 0;
     let todayCount = 0;
 
     const courseStatsMap: Record<string, any> = {};
 
     forms.forEach((form: any) => {
-      const status = form.status;
-      if (statusCounts[status] !== undefined) {
-        statusCounts[status]++;
-      }
-
       const createdAtDate = new Date(form.createdAt);
-      if (createdAtDate >= sevenDaysAgo) {
-        lastWeek++;
-      }
-      if (createdAtDate >= today) {
-        todayCount++;
-      }
+      if (createdAtDate >= sevenDaysAgo) lastWeek++;
+      if (createdAtDate >= today) todayCount++;
 
       const cId = form.courseId;
       if (!courseStatsMap[cId]) {
-        courseStatsMap[cId] = {
-          _id: cId,
-          courseName: form.courseName,
-          totalSubmissions: 0,
-          totalRevenue: 0,
-          pending: 0,
-          contacted: 0,
-          completed: 0,
-          notInterested: 0,
-          notAvailable: 0,
-          callback: 0,
-          delivered: 0,
-          notDelivered: 0,
-        };
+        courseStatsMap[cId] = { _id: cId, courseName: form.courseName, totalSubmissions: 0, totalRevenue: 0, forms: [] };
       }
-
-      const cStat = courseStatsMap[cId];
-      cStat.totalSubmissions++;
-      cStat.totalRevenue += Number(form.coursePrice || 0);
-      
-      if (status === 'pending') cStat.pending++;
-      else if (status === 'contacted') cStat.contacted++;
-      else if (status === 'completed') cStat.completed++;
-      else if (status === 'not-interested') cStat.notInterested++;
-      else if (status === 'not-available') cStat.notAvailable++;
-      else if (status === 'callback') cStat.callback++;
-      else if (status === 'delivered') cStat.delivered++;
-      else if (status === 'not-delivered') cStat.notDelivered++;
+      courseStatsMap[cId].totalSubmissions++;
+      courseStatsMap[cId].totalRevenue += Number(form.coursePrice || 0);
+      courseStatsMap[cId].forms.push(form);
     });
 
-    const courseStats = Object.values(courseStatsMap).sort((a: any, b: any) => b.totalSubmissions - a.totalSubmissions);
+    const courseStats = Object.values(courseStatsMap)
+      .map((c: any) => {
+        const { forms: courseForms, ...rest } = c;
+        return { ...rest, ...countForms(courseForms) };
+      })
+      .sort((a: any, b: any) => b.totalSubmissions - a.totalSubmissions);
+
+    const overall = countForms(forms);
 
     res.status(200).json({
       success: true,
       message: "Form statistics retrieved successfully",
       data: {
         total,
-        pending: statusCounts['pending'],
-        contacted: statusCounts['contacted'],
-        completed: statusCounts['completed'],
-        notInterested: statusCounts['not-interested'],
-        notAvailable: statusCounts['not-available'],
-        callback: statusCounts['callback'],
-        delivered: statusCounts['delivered'],
-        notDelivered: statusCounts['not-delivered'],
         lastWeek,
         today: todayCount,
+        contact: overall.contact,
+        delivery: overall.delivery,
         courseStats,
       },
     });
@@ -288,11 +315,14 @@ export const getFormStats = async (req: Request, res: Response): Promise<void> =
 export const getFormsByCourseId = async (req: Request, res: Response): Promise<void> => {
   try {
     const { courseId } = req.params;
-    const { status } = req.query;
+    const { contactStatus, deliveryStatus } = req.query;
 
     const filter: any = { courseId };
-    if (status && VALID_STATUSES.includes(status as any)) {
-      filter.status = status;
+    if (contactStatus && CONTACT_STATUSES.includes(contactStatus as any)) {
+      filter.contactStatus = contactStatus;
+    }
+    if (deliveryStatus && DELIVERY_STATUSES.includes(deliveryStatus as any)) {
+      filter.deliveryStatus = deliveryStatus;
     }
 
     const forms = await FormModel.find(filter).sort({ createdAt: -1 });
@@ -305,31 +335,10 @@ export const getFormsByCourseId = async (req: Request, res: Response): Promise<v
     const courseStat = {
       _id: courseId,
       courseName: forms[0].courseName,
-      totalSubmissions: 0,
-      totalRevenue: 0,
-      pending: 0,
-      contacted: 0,
-      completed: 0,
-      notInterested: 0,
-      notAvailable: 0,
-      callback: 0,
-      delivered: 0,
-      notDelivered: 0,
+      totalSubmissions: forms.length,
+      totalRevenue: forms.reduce((sum: number, f: any) => sum + Number(f.coursePrice || 0), 0),
+      ...countForms(forms),
     };
-
-    forms.forEach((form: any) => {
-      courseStat.totalSubmissions++;
-      courseStat.totalRevenue += Number(form.coursePrice || 0);
-      const s = form.status;
-      if (s === 'pending') courseStat.pending++;
-      else if (s === 'contacted') courseStat.contacted++;
-      else if (s === 'completed') courseStat.completed++;
-      else if (s === 'not-interested') courseStat.notInterested++;
-      else if (s === 'not-available') courseStat.notAvailable++;
-      else if (s === 'callback') courseStat.callback++;
-      else if (s === 'delivered') courseStat.delivered++;
-      else if (s === 'not-delivered') courseStat.notDelivered++;
-    });
 
     res.status(200).json({
       success: true,

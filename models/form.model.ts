@@ -1,6 +1,41 @@
 import mongoose, { Schema } from "mongoose";
 import { z } from "zod";
 
+export const CONTACT_STATUSES = [
+  'pending',
+  'contacted',
+  'confirmed',
+  'callback',
+  'not-available',
+  'not-interested',
+] as const;
+
+export const DELIVERY_STATUSES = [
+  'not-started',
+  'preparing',
+  'shipped',
+  'delivered',
+  'delivery-failed',
+  'returned',
+  'cancelled',
+] as const;
+
+// Reasons that explain a negative contact outcome.
+export const CONTACT_REASONS_BY_STATUS: Record<string, readonly string[]> = {
+  'not-interested': ['price', 'chose-other-course', 'no-longer-needed', 'other'],
+  'not-available': ['no-answer', 'wrong-number', 'unreachable'],
+};
+
+// Reasons that explain a failed delivery.
+export const DELIVERY_FAILURE_REASONS = ['wrong-address', 'unreachable', 'refused', 'other'] as const;
+
+const ALL_CONTACT_REASONS = Array.from(new Set(Object.values(CONTACT_REASONS_BY_STATUS).flat()));
+
+export type ContactStatus = (typeof CONTACT_STATUSES)[number];
+export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+export type ContactReason = string;
+export type DeliveryFailureReason = (typeof DELIVERY_FAILURE_REASONS)[number];
+
 export interface INote {
   text: string;
   createdAt?: string;
@@ -16,15 +51,10 @@ export interface IForm {
   courseName: string;
   coursePrice: number;
   courseId: string;
-  status:
-    | 'pending'
-    | 'contacted'
-    | 'completed'
-    | 'not-interested'
-    | 'not-available'
-    | 'callback'
-    | 'delivered'
-    | 'not-delivered';
+  contactStatus: ContactStatus;
+  contactReason?: ContactReason | null;
+  deliveryStatus: DeliveryStatus;
+  deliveryFailureReason?: DeliveryFailureReason | null;
   notes?: INote[];
   createdAt?: string;
   updatedAt?: string;
@@ -46,16 +76,10 @@ export const createFormSchema = z.object({
 });
 
 export const updateFormSchema = z.object({
-  status: z.enum([
-    'pending',
-    'contacted',
-    'completed',
-    'not-interested',
-    'not-available',
-    'callback',
-    'delivered',
-    'not-delivered'
-  ]).optional(),
+  contactStatus: z.enum(CONTACT_STATUSES).optional(),
+  contactReason: z.enum(ALL_CONTACT_REASONS as [string, ...string[]]).nullable().optional(),
+  deliveryStatus: z.enum(DELIVERY_STATUSES).optional(),
+  deliveryFailureReason: z.enum(DELIVERY_FAILURE_REASONS).nullable().optional(),
   fullName: z.string().max(100).optional(),
   address: z.string().max(200).optional(),
   phoneNumber: z.string().refine((val) => {
@@ -83,19 +107,25 @@ const FormSchema = new Schema({
   courseName: { type: String, required: true },
   coursePrice: { type: Number, required: true },
   courseId: { type: String, required: true },
-  status: {
+  contactStatus: {
     type: String,
-    enum: [
-      'pending',
-      'contacted',
-      'completed',
-      'not-interested',
-      'not-available',
-      'callback',
-      'delivered',
-      'not-delivered'
-    ],
+    enum: CONTACT_STATUSES,
     default: 'pending'
+  },
+  contactReason: {
+    type: String,
+    enum: ALL_CONTACT_REASONS,
+    default: null
+  },
+  deliveryStatus: {
+    type: String,
+    enum: DELIVERY_STATUSES,
+    default: 'not-started'
+  },
+  deliveryFailureReason: {
+    type: String,
+    enum: DELIVERY_FAILURE_REASONS,
+    default: null
   },
   notes: { type: [NoteSchema], default: [] }
 }, {

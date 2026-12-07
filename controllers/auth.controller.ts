@@ -33,6 +33,8 @@ export const getAllUsers = async (req: Request, res: Response): Promise<void> =>
       id: u._id.toString(),
       email: u.email,
       role: u.role,
+      courses: u.courses || [],
+      createdAt: u.createdAt,
       user_metadata: {
         first_name: u.first_name,
         last_name: u.last_name,
@@ -191,7 +193,16 @@ export const getProfile = async (req: AuthenticatedRequest, res: Response): Prom
 export const updateUser = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const { role, title, avatar_url } = req.body;
+    const { role, title, avatar_url, commission_percent } = req.body;
+
+    let commissionValue: number | undefined;
+    if (commission_percent !== undefined) {
+      commissionValue = Number(commission_percent);
+      if (!Number.isFinite(commissionValue) || commissionValue < 0 || commissionValue > 100) {
+        res.status(400).json({ error: 'Commission percent must be between 0 and 100' });
+        return;
+      }
+    }
 
     let finalAvatarUrl = avatar_url;
 
@@ -211,6 +222,7 @@ export const updateUser = async (req: Request, res: Response): Promise<void> => 
     if (role) user.role = role;
     if (title !== undefined) user.title = title;
     if (finalAvatarUrl !== undefined) user.avatar_url = finalAvatarUrl;
+    if (commissionValue !== undefined) user.commission_percent = commissionValue;
 
     await user.save();
 
