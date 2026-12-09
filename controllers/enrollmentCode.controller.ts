@@ -45,6 +45,13 @@ const fetchUserData = async (userId: string) => {
   }
 };
 
+// Helper: hydrate courses and replace the stored user IDs in usedBy with user details
+const hydrateCodeFully = async (code: IEnrollmentCode) => {
+  const hydrated: any = await hydrateCoursesForCode(code);
+  const usedBy = await Promise.all((code.usedBy || []).map((id) => fetchUserData(id)));
+  return { ...hydrated, usedBy };
+};
+
 // Helper: hydrate course info inside codes
 const hydrateCoursesForCode = async (code: IEnrollmentCode) => {
   if (!code.courses || code.courses.length === 0) return code;
@@ -153,7 +160,7 @@ export const getAllEnrollmentCodes = async (req: Request, res: Response): Promis
     }
 
     const camelCodes = codes.map(toCamelCase);
-    const hydratedCodes = await Promise.all(camelCodes.map(hydrateCoursesForCode));
+    const hydratedCodes = await Promise.all(camelCodes.map(hydrateCodeFully));
 
     res.status(200).json({
       success: true,
@@ -299,7 +306,7 @@ export const getMyUsedCodes = async (req: AuthenticatedRequest, res: Response): 
     }
 
     const camelCodes = codes.map(toCamelCase);
-    const hydratedCodes = await Promise.all(camelCodes.map(hydrateCoursesForCode));
+    const hydratedCodes = await Promise.all(camelCodes.map(hydrateCodeFully));
 
     res.status(200).json({
       success: true,
