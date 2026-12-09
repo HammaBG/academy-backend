@@ -205,6 +205,7 @@ export const editCourse = CatchAsyncError(
 
       Object.assign(course, data);
       await course.save();
+      await clearCourseCaches(course);
 
       // Check if course transitioned to ready (trigger notifications for pre-registered users)
       if (wasNotReady && (course.ready === true || data.ready === true)) {
@@ -441,74 +442,137 @@ export const getAllCourses = CatchAsyncError(
   }
 );
 
+// Course data that is the same for every student is cached in Redis.
+// Enrollment and progress are never cached: they are read from the user record on every request.
+const COURSE_CONTENT_TTL_SECONDS = 86400;
+const courseContentKey = (courseId: string) => `course-content:${courseId}`;
+
+// Removes the cached course data so the next read loads fresh data from MongoDB.
+export const clearCourseContentCache = async (courseId: string): Promise<void> => {
+  try {
+    await redis.del(courseContentKey(courseId));
+  } catch (err) {
+    console.error("Redis clear course content error:", err);
+  }
+};
+
+// Clears everything cached for one course: the shared content and the single-course copies.
+const clearCourseCaches = async (course: any): Promise<void> => {
+   const id = String(course._id);
+   await clearCourseContentCache(id);
+   try {
+     await redis.del(`course:${id}`);
+     if (course.url) await redis.del(`course:${course.url}`);
+   } catch (err) {
+     console.error("Redis clear single course error:", err);
+   }
+ };
+
+// Finds a course by slug or ObjectId, using the same lookup order the course page always used.
+const findCourseByParam = async (param: string): Promise<any> => {
+  let course: any = await Course.findOne({ url: param });
+  if (!course && /^[0-9a-fA-F]{24}$/.test(param)) {
+    course = await Course.findById(param);
+  }
+  if (!course) {
+    const allCourses = await Course.find();
+    course = allCourses.find((c: any) => {
+      const s = slugifyCourseName(c.url || c.name);
+      return s === param || c.url === param;
+    }) || null;
+  }
+  return course;
+};
+
+// Returns the course data shared by all students. Reads Redis first and MongoDB on a miss.
+const getSharedCourseContent = async (param: string): Promise<any | null> => {
+  let courseId: string | null = /^[0-9a-fA-F]{24}$/.test(param) ? param : null;
+  if (!courseId) {
+    const bySlug: any = await Course.findOne({ url: param }).select("_id").lean();
+    courseId = bySlug ? String(bySlug._id) : null;
+  }
+
+  if (courseId) {
+    try {
+      const cached = await redis.get(courseContentKey(courseId));
+      if (cached) return JSON.parse(cached);
+    } catch (err) {
+      console.error("Redis get course content error:", err);
+    }
+  }
+
+  const course = await findCourseByParam(param);
+  if (!course) return null;
+
+  const id = course._id.toString();
+  const shared = { ...course.toObject(), id };
+  try {
+    await redis.set(courseContentKey(id), JSON.stringify(shared), "EX", COURSE_CONTENT_TTL_SECONDS);
+  } catch (err) {
+    console.error("Redis set course content error:", err);
+  }
+  return shared;
+};
+
 // get course content -- only for valid user
 export const getCourseByUser = CatchAsyncError(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = (req as any).user;
-      const courseIdParam = req.params.id;
+      const courseIdParam = String(req.params.id);
 
-      // Find course by URL (slug) or by MongoDB ObjectId
-      let course = await Course.findOne({ url: courseIdParam });
-      if (!course && courseIdParam.match(/^[0-9a-fA-F]{24}$/)) {
-        course = await Course.findById(courseIdParam);
-      }
-      if (!course) {
-        const allCourses = await Course.find();
-        course = allCourses.find((c: any) => {
-          const s = slugifyCourseName(c.url || c.name);
-          return s === courseIdParam || c.url === courseIdParam;
-        }) || null;
-      }
-
+      const course: any = await getSharedCourseContent(courseIdParam);
       if (!course) {
         return next(new ErrorHandler("Course not found", 404));
       }
 
-      const canonicalCourseId = course._id.toString();
+      const canonicalCourseId = course.id;
       const role = user.role || user.user_metadata?.role;
       const userId = user.id;
 
       if (role === "admin") {
-        const enrichedCourse = { ...course.toObject(), id: canonicalCourseId };
         return res.status(200).json({
           success: true,
-          course: enrichedCourse,
+          course,
         });
       }
 
-      const dbUser = await UserModel.findById(userId);
+      // Enrollment and progress are read fresh from the user record on every request.
+      const dbUser: any = await UserModel.findById(userId)
+        .select("courses coursesProgress watchLog")
+        .lean();
       if (!dbUser) {
         return next(new ErrorHandler("User not found", 404));
       }
 
-      const isEnrolled = dbUser.courses.includes(canonicalCourseId) || dbUser.courses.includes(courseIdParam);
+      const userCourses: string[] = (dbUser.courses || []).map((c: any) => String(c));
+      const isEnrolled = userCourses.includes(canonicalCourseId) || userCourses.includes(courseIdParam);
 
       if (!isEnrolled) {
         if (role === "instructor" && String(course.creator) === String(userId)) {
-          const enrichedCourse = { ...course.toObject(), id: canonicalCourseId };
           return res.status(200).json({
             success: true,
-            course: enrichedCourse,
+            course,
           });
         }
         return next(new ErrorHandler("You are not eligible to access this course", 403));
       }
 
-      const progressRecord = dbUser.coursesProgress.find((p: any) => p.courseId === canonicalCourseId || p.courseId === courseIdParam) || { progress: 0, completedVideos: [] };
+      const progressRecord: any = (dbUser.coursesProgress || []).find(
+        (p: any) => p.courseId === canonicalCourseId || p.courseId === courseIdParam
+      ) || { progress: 0, completedVideos: [] };
 
-      const enrichedCourse = {
-        ...course.toObject(),
-        id: canonicalCourseId,
-        completedVideos: progressRecord.completedVideos,
-        lessonsProgress: (progressRecord as any).lessons || [],
-        totalWatchedSeconds: (progressRecord as any).totalWatchedSeconds || 0,
-        watchLog: ((dbUser as any).watchLog || []).slice(-14),
-        progress: progressRecord.progress
-      };
       return res.status(200).json({
         success: true,
-        course: enrichedCourse,
+        course: {
+          ...course,
+          id: canonicalCourseId,
+          completedVideos: progressRecord.completedVideos,
+          lessonsProgress: progressRecord.lessons || [],
+          totalWatchedSeconds: progressRecord.totalWatchedSeconds || 0,
+          watchLog: (dbUser.watchLog || []).slice(-14),
+          progress: progressRecord.progress,
+        },
       });
     } catch (error: any) {
       return next(new ErrorHandler(error.message, 500));
@@ -557,6 +621,7 @@ export const addQuestion = CatchAsyncError(
 
       course.markModified('course_data');
       await course.save();
+      await clearCourseCaches(course);
 
       const enrichedCourse = { ...course.toObject(), id: course._id.toString() };
 
@@ -616,6 +681,7 @@ export const addAnswer = CatchAsyncError(
 
       course.markModified('course_data');
       await course.save();
+      await clearCourseCaches(course);
 
       const enrichedCourse = { ...course.toObject(), id: course._id.toString() };
 
@@ -669,6 +735,7 @@ export const addReview = CatchAsyncError(
       course.reviews = reviews;
       course.ratings = avg / reviews.length;
       await course.save();
+      await clearCourseCaches(course);
 
       const enrichedCourse = { ...course.toObject(), id: course._id.toString() };
 
@@ -741,6 +808,7 @@ export const deleteCourse = CatchAsyncError(
 
       await redis.del(`course:${id}`);
       await redis.del("courses:public:all");
+      await clearCourseContentCache(String(id));
 
       res.status(200).json({
         success: true,
@@ -1109,6 +1177,7 @@ export const reorderCourses = CatchAsyncError(
 
       if (bulkOps.length > 0) {
         await Course.bulkWrite(bulkOps);
+        await Promise.all(orders.map((item: { id: string }) => clearCourseContentCache(String(item.id))));
       }
 
       res.status(200).json({

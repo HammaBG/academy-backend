@@ -19,7 +19,47 @@ import {
   createArticleSchema, 
   updateArticleSchema 
 } from '../models/article.model';
+import { redis } from '../config/redis';
 import { Category as CategoryModel } from '../models/category.model';
+
+// Public article pages are cached in Redis for one day. Only data that is the same for every visitor is cached.
+const PUBLIC_ARTICLES_KEY = 'articles:public:all';
+const PUBLIC_ARTICLE_PREFIX = 'article:public:';
+const PUBLIC_CACHE_TTL_SECONDS = 86400;
+
+const cacheGet = async (key: string): Promise<any | null> => {
+  try {
+    const cached = await redis.get(key);
+    return cached ? JSON.parse(cached) : null;
+  } catch (err) {
+    console.error('Redis get article cache error:', err);
+    return null;
+  }
+};
+
+const cacheSet = async (key: string, value: unknown): Promise<void> => {
+  try {
+    await redis.set(key, JSON.stringify(value), 'EX', PUBLIC_CACHE_TTL_SECONDS);
+  } catch (err) {
+    console.error('Redis set article cache error:', err);
+  }
+};
+
+// Clears all cached public article data. Called after an article is created, edited, or deleted.
+const clearPublicArticleCache = async (): Promise<void> => {
+  try {
+    const keys: string[] = [PUBLIC_ARTICLES_KEY];
+    let cursor = '0';
+    do {
+      const [next, found] = await redis.scan(cursor, 'MATCH', PUBLIC_ARTICLE_PREFIX + '*', 'COUNT', 200);
+      cursor = next;
+      keys.push(...found);
+    } while (cursor !== '0');
+    await redis.del(...keys);
+  } catch (err) {
+    console.error('Redis clear article cache error:', err);
+  }
+};
 
 // Helper: upload buffer to Cloudinary
 const uploadToCloudinary = (buffer: Buffer, filename: string): Promise<string> => {
@@ -139,6 +179,7 @@ export const createArticle = async (req: Request, res: Response): Promise<void> 
     });
 
     await newArticle.save();
+    await clearPublicArticleCache();
 
     const data = {
       ...newArticle.toObject(),
@@ -158,8 +199,15 @@ export const createArticle = async (req: Request, res: Response): Promise<void> 
 // GET /api/articles/public ? get only published articles (Public)
 export const getPublicArticles = async (req: Request, res: Response): Promise<void> => {
   try {
+    const cachedList = await cacheGet(PUBLIC_ARTICLES_KEY);
+    if (cachedList) {
+      res.status(200).json({ data: cachedList });
+      return;
+    }
+
     const articles = await ArticleModel.find({ status: 'published' }).sort({ createdAt: -1 });
     const enriched = await enrichArticlesWithCategory(articles || []);
+    await cacheSet(PUBLIC_ARTICLES_KEY, enriched);
     res.status(200).json({ data: enriched });
   } catch (err) {
     console.error('Get public articles error:', err);
@@ -191,6 +239,12 @@ export const getPublicArticleById = async (req: Request, res: Response): Promise
   try {
     const { id } = req.params;
 
+    const cachedArticle = await cacheGet(PUBLIC_ARTICLE_PREFIX + id);
+    if (cachedArticle) {
+      res.status(200).json({ data: cachedArticle });
+      return;
+    }
+
     // 1. Try finding by url slug
     let article = await ArticleModel.findOne({ url: id, status: 'published' });
     
@@ -219,6 +273,7 @@ export const getPublicArticleById = async (req: Request, res: Response): Promise
     }
 
     const [enriched] = await enrichArticlesWithCategory([article]);
+    await cacheSet(PUBLIC_ARTICLE_PREFIX + id, enriched);
     res.status(200).json({ data: enriched });
   } catch (err) {
     console.error('Get public article error:', err);
@@ -319,6 +374,7 @@ export const updateArticle = async (req: Request, res: Response): Promise<void> 
     }
 
     await article.save();
+    await clearPublicArticleCache();
 
     const [enriched] = await enrichArticlesWithCategory([article]);
     res.status(200).json({ data: enriched });
@@ -354,6 +410,7 @@ export const deleteArticle = async (req: Request, res: Response): Promise<void> 
     }
 
     await ArticleModel.findByIdAndDelete(id);
+    await clearPublicArticleCache();
 
     res.status(200).json({ message: 'Article deleted successfully' });
   } catch (err) {
