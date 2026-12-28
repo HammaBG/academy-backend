@@ -18,11 +18,12 @@ export const createCourse = CatchAsyncError(async (data: any, res: Response) => 
 // Get All Courses Service
 export const getAllCoursesService = async (res: Response) => {
   try {
-    // Exclude heavy course_data payload when listing all courses for admin
-    const courses = await Course.find()
-      .select("-course_data")
-      .sort({ display_order: 1, createdAt: -1 })
-      .lean();
+    // Send a lesson count instead of the heavy course_data payload.
+    const courses = await Course.aggregate([
+      { $addFields: { lessonsCount: { $size: { $ifNull: ["$course_data", []] } } } },
+      { $project: { course_data: 0 } },
+      { $sort: { display_order: 1, createdAt: -1 } },
+    ]);
 
     const mapped = (courses || []).map((course: any) => ({
       ...course,
