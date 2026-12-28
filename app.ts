@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import compression from 'compression';
 import { env } from './config/env';
 import { redis } from './config/redis';
 import { connectDB } from './config/db';
@@ -18,12 +19,12 @@ import privateConsultationRoutes from './routes/privateConsultation.routes';
 import notificationRoutes from './routes/notification.routes';
 import preRegistrationRoutes from './routes/preRegistration.routes';
 import couponRoutes from './routes/coupon.routes';
+import paymentRoutes from './routes/payment.routes';
 import http from 'http';
 import { initSocketServer } from './config/socket';
 
 const app = express();
 
-// Connect to MongoDB
 connectDB();
 
 const corsOptions = {
@@ -42,6 +43,8 @@ app.use(helmet({
 }));
 
 app.use(cors(corsOptions));
+// Gzip/deflate JSON and text responses. Small bodies (under 1 KB by default) are skipped.
+app.use(compression());
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
@@ -69,6 +72,7 @@ app.use('/api/tickets', ticketRoutes);
 app.use('/api/private-consultations', privateConsultationRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/pre-registrations', preRegistrationRoutes);
+//app.use('/api/payment', paymentRoutes);
 
 app.use((req: Request, res: Response) => {
   res.status(404).json({
